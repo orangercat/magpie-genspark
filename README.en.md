@@ -60,7 +60,9 @@ Connect your agent to the address shown on Magpie's plugin page, normally `http:
 claude mcp add --transport http magpie-tools http://127.0.0.1:3425/mcp/magpie/tools
 ```
 
-Ask the agent to generate an image with Genspark, download it, and show the credit change. `image_models` reads the live model and parameter catalog plus the balance. `image_generate` accepts `prompt`, optional `model`, `aspect_ratio`, `image_size`, and absolute `output_dir`. Defaults: `nano-banana-2-flash-lite`, `1:1`, `1k`. This integration supports text-to-image; reference-image editing is not exposed.
+Ask the agent to generate an image with Genspark, download it, and show the credit change. `image_models` reads the live model and parameter catalog plus the balance. `image_generate` accepts `prompt`, optional `model`, `aspect_ratio`, `image_size`, and absolute `output_dir`. Defaults: `nano-banana-2-flash-lite`, `1:1`, `1k`.
+
+For edits, include references on every call. Supply `image_urls` (public HTTPS image URLs), `image_paths` (absolute PNG, JPEG or WebP paths), or both as nonempty arrays, even for one image. URLs come first, followed by local images in order. Local file names and contents go to Genspark via its official `/file/upload_url` and signed Azure upload. Only share authorized images. Invalid inputs and local read or upload errors stop generation. Genspark fetches remote references. The plugin never retries without references.
 
 Output defaults to `~/Pictures/Genspark/<random ID>/`. The response is saved to `receipt.json` **before downloading**. Pass its absolute `receipt` path to `image_download` to recover a failed download without generating again. The current App account must match the receipt. Files are private (mode 600; job directory 700). Receipts contain prompts, account identity, and private image URLs, but never the App API key. Do not publish them. Downloads resolve the official file wrapper and preserve its token, use a browser User-Agent to avoid the observed HTTP 403/1010, and never send the App API key to the file endpoint.
 
@@ -138,6 +140,6 @@ If 403 persists after adjusting the proxy, inspect the response, account access 
 - If the App switches accounts, the plugin rejects the old account binding. Reconnect both providers. The catalog is cached in memory for at most 60 seconds; a key change triggers an immediate account check.
 - The App manages credential renewal. The plugin does not issue or refresh credentials itself. A catalog response of 401 is reported as an expired sign-in; inference responses are passed directly to Magpie.
 - Catalog prices are in Genspark credits, not dollars. The plugin therefore does not enter them as dollar prices. Magpie's estimated dollar cost is zero, which **does not mean the service is free**. Genspark determines the actual charges.
-- Chat requests are restricted to model proxy paths on `https://www.genspark.ai`; image operations use that site's tool API and file endpoints. Redirects are not followed. Actual API keys are not persisted. Image receipts do store prompts and private file URLs locally.
+- Chat requests are restricted to model proxy paths on `https://www.genspark.ai`; image operations use that site's tool API, file endpoints and signed Azure uploads. Redirects are not followed. Actual API keys are not persisted. Image receipts do store prompts and private file URLs locally.
 - Only macOS is currently supported. Windows and Linux have not been adapted or validated.
 - The plugin does not change any agent's model selection or add dependencies. This is an unofficial plugin.

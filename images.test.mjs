@@ -1,6 +1,6 @@
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, stat } from "node:fs/promises";
+import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createImageTools } from "./images.mjs";
@@ -8,7 +8,7 @@ import { createImageTools } from "./images.mjs";
 const origin = "https://www.genspark.ai";
 const account = (email = "one@example.test", amount = 100) => ({ token: "fake-key", projectID: "fake-project", email, catalog: { genspark: { credit_balance: amount } } });
 const tools = { tools: [{ name: "image_generation", parameters: { properties: {
-  model: { enum: ["nano-banana-2-flash-lite"] }, aspect_ratio: { enum: ["1:1"] }, image_size: { enum: ["1k"] },
+  image_urls: { type: "array" }, model: { enum: ["nano-banana-2-flash-lite"] }, aspect_ratio: { enum: ["1:1"] }, image_size: { enum: ["1k"] },
 } } }] };
 const generated = { status: "ok", data: { generated_images: [{ status: "SUCCESS", image_urls: [origin + "/api/files/s/fake?cache_control=1"], width: 1024, height: 1024, estimated_credits: 19 }] } };
 const jpeg = Buffer.from([255, 216, 255, 224, 1, 2, 3]);
@@ -24,6 +24,7 @@ test("generates once, saves response before resolving, downloads without credent
     calls++;
     if (String(url).endsWith("/tools")) return Response.json(tools);
     if (String(url).endsWith("/image_generation")) {
+      assert.deepEqual(JSON.parse(init.body), { model: "nano-banana-2-flash-lite", query: "orange cat", aspect_ratio: "1:1", image_size: "1k" });
       assert.equal(init.headers["x-api-key"], "fake-key");
       assert.equal(init.headers["x-project-id"], "fake-project");
       // Exercise NDJSON frames split across chunks, including a final line without newline.
@@ -126,4 +127,38 @@ test("foreign download URLs and HTML responses cannot save an image", async () =
       assert.equal(downloadCalls, mode === "foreign" ? 0 : 1);
     } finally { fetch.mock.restore(); }
   }
+});
+
+test("references preserve order and upload without forwarding credentials", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "genspark-refs-"));
+  const path = join(dir, "test.jpg");
+  await writeFile(path, jpeg);
+  const remote = ["https://example.org/a.png", "https://example.org/b.jpg"];
+  const requests = [];
+  let uploads = 0, fail = false;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith("/tools")) return Response.json(tools);
+    if (url.endsWith("/file/upload_url")) {
+      assert.deepEqual(JSON.parse(init.body), { name: "test.jpg", content_type: "image/jpeg", project_id: "fake-project" });
+      return json({ upload_url: "https://test.blob.core.windows.net/ref", file_wrapper_url: "/api/files/s/" + ++uploads });
+    }
+    if (init.method === "PUT") {
+      assert.equal(init.redirect, "error");
+      assert.deepEqual(init.headers, { "Content-Type": "image/jpeg", "x-ms-blob-type": "BlockBlob" });
+      assert.deepEqual(init.body, jpeg);
+      return new Response(null, { status: fail ? 403 : 201 });
+    }
+    requests.push(JSON.parse(init.body).image_urls);
+    return Response.json({ status: "error" });
+  });
+  const generate = args => createImageTools(async () => account()).image_generate.execute({ prompt: "edit", output_dir: dir, ...args }, ctx());
+  await generate({ image_urls: remote });
+  await generate({ image_paths: [path] });
+  await generate({ image_paths: [path, path], image_urls: remote });
+  assert.deepEqual(requests, [remote, [origin + "/api/files/s/1"], [...remote, origin + "/api/files/s/2", origin + "/api/files/s/3"]]);
+  fail = true;
+  for (const args of [{ image_urls: [] }, { image_urls: ["file:///secret"] }, { image_paths: ["relative"] },
+    { image_paths: [path + ".missing"] }, { image_urls: remote, image_paths: [path] }])
+    await assert.rejects(generate(args));
+  assert.equal(requests.length, 3);
 });

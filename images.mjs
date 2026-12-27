@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 
 const ORIGIN = "https://www.genspark.ai";
 const USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
@@ -49,6 +49,24 @@ async function api(session, path, body, signal, onFrame) {
   await consume(pending);
   if (result?.status !== "ok") throw new Error(`Genspark ${path} 未成功完成；请保留本机记录，不要自动重新生图。`);
   return result.data;
+}
+
+async function upload(session, path, signal) {
+  if (!isAbsolute(path)) throw new Error("image_paths 必须使用绝对路径。");
+  const bytes = await readFile(path, { signal });
+  const content_type = bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) ? "image/png"
+    : bytes.subarray(0, 3).equals(Buffer.from([255, 216, 255])) ? "image/jpeg"
+    : bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP" ? "image/webp" : null;
+  if (!content_type) throw new Error("本地参考图必须是 PNG、JPEG 或 WebP。");
+  const data = await api(session, "/file/upload_url", { content_type, name: basename(path), project_id: session.projectID }, signal);
+  const reference = wrapper(data?.file_wrapper_url);
+  const target = URL.parse(data?.upload_url);
+  if (target?.protocol !== "https:" || !target.hostname.endsWith(".blob.core.windows.net") || target.username || target.password)
+    throw new Error("Genspark 返回的参考图上传地址无效。");
+  const response = await fetch(target.href, { method: "PUT", body: bytes, signal, redirect: "error",
+    headers: { "Content-Type": content_type, "x-ms-blob-type": "BlockBlob" } });
+  if (!response.ok) throw new Error(`参考图上传失败（HTTP ${response.status}）。`);
+  return reference;
 }
 
 const balance = session => {
@@ -114,12 +132,14 @@ export function createImageTools(getSession) {
       },
     },
     image_generate: {
-      description: "使用本机 Genspark App 当前账号文生图（消耗积分），先保存返回记录，再下载图片并显示积分变化。超时或下载失败时保留 receipt，勿重复生成；用 image_download 补下载。",
+      description: "使用本机 Genspark App 当前账号文生图或编辑参考图（消耗积分），先保存返回记录，再下载图片并显示积分变化。超时或下载失败时保留 receipt，勿重复生成；用 image_download 补下载。",
       args: schema({
         prompt: string("图片描述；默认使用 Nano Banana 2 Flash Lite。"),
         model: string("image_models 返回的模型 ID。"),
         aspect_ratio: string("例如 1:1、16:9；默认 1:1。"),
         image_size: string("例如 1k、2k；默认 1k。"),
+        image_urls: { type: "array", minItems: 1, items: string("参考图的公开 HTTPS 地址，先于本地图。") },
+        image_paths: { type: "array", minItems: 1, items: string("本地参考图绝对路径，将上传至 Genspark。") },
         output_dir: string("保存目录的绝对路径；默认 ~/Pictures/Genspark。记录含私有图片地址，请勿提交公开仓库。"),
       }, ["prompt"]),
       async execute(args, ctx) {
@@ -133,6 +153,20 @@ export function createImageTools(getSession) {
         const properties = tools.tools?.find(tool => tool.name === "image_generation")?.parameters?.properties;
         for (const key of ["model", "aspect_ratio", "image_size"]) {
           if (!properties?.[key]?.enum?.includes(parameters[key])) throw new Error(`Genspark 不支持 ${key} 的此取值；先查询 image_models。`);
+        }
+        if (args.image_urls !== undefined || args.image_paths !== undefined) {
+          if (properties.image_urls?.type !== "array") throw new Error("当前工具不支持参考图。");
+          for (const key of ["image_urls", "image_paths"]) {
+            const list = args[key];
+            if (list !== undefined && (!Array.isArray(list) || !list.length || !list.every(v => typeof v === "string" && v.trim())))
+              throw new Error(key + " 必须是非空字符串数组。");
+          }
+          parameters.image_urls = (args.image_urls ?? []).map(value => {
+            const url = URL.parse(value);
+            if (url?.protocol !== "https:" || url.username || url.password) throw new Error("参考图需要无账号密码的 HTTPS 地址。");
+            return url.href;
+          });
+          for (const path of args.image_paths ?? []) parameters.image_urls.push(await upload(session, path, ctx.abort));
         }
         const folder = join(directory, randomUUID());
         await mkdir(folder, { recursive: true, mode: 0o700 });
